@@ -115,8 +115,10 @@ class Alert(BaseModel):
     alert_id: str
     website_id: str
     website_name: str
+    website_url: str
     alert_type: str
     message: str
+    failed_checks: List[Dict[str, Any]] = []
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved: bool = False
     notified_users: List[str] = []
