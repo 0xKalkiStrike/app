@@ -150,7 +150,7 @@ export default function Websites() {
                       <SelectValue placeholder="Select a group" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="" data-testid="group-none">No Group</SelectItem>
+                      <SelectItem value="none" data-testid="group-none">No Group</SelectItem>
                       {groups.map((group) => (
                         <SelectItem key={group.group_id} value={group.group_id} data-testid={`group-option-${group.group_id}`}>
                           {group.name}
