@@ -42,6 +42,20 @@ export default function Alerts() {
     }
   };
 
+  const handleAlertClick = (alert) => {
+    setSelectedAlert(alert);
+    setIsAlertDialogOpen(true);
+  };
+
+  const getStatusColor = (status) => {
+    switch (status) {
+      case 'success': return 'bg-emerald-100 text-emerald-700 border-emerald-200';
+      case 'failure': return 'bg-rose-100 text-rose-700 border-rose-200';
+      case 'warning': return 'bg-amber-100 text-amber-700 border-amber-200';
+      default: return 'bg-slate-100 text-slate-700 border-slate-200';
+    }
+  };
+
   const filteredAlerts = alerts.filter(alert => {
     if (filter === 'unresolved') return !alert.resolved;
     if (filter === 'resolved') return alert.resolved;
