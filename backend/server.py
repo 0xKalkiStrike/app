@@ -738,66 +738,66 @@ async def run_monitoring_checks():
             for website in websites:
                 try:
                     check_results = await perform_all_checks(website)
-                
-                # Save check results
-                for result in check_results:
-                    result_dict = result.model_dump()
-                    result_dict['timestamp'] = result_dict['timestamp'].isoformat()
-                    await db.checks.insert_one(result_dict)
-                
-                # Calculate overall status with intelligent logic
-                # Priority: Critical failures > Performance failures > Everything else is online
-                critical_checks = [r for r in check_results if r.check_type in ['ping', 'uptime']]
-                critical_failures = [r for r in critical_checks if r.status == 'failure']
-                
-                performance_checks = [r for r in check_results if r.check_type == 'load_time']
-                performance_failures = [r for r in performance_checks if r.status == 'failure']
-                performance_warnings = [r for r in performance_checks if r.status == 'warning']
-                
-                # Determine status
-                if critical_failures:
-                    # Site is unreachable
-                    overall_status = 'offline'
-                elif performance_failures:
-                    # Site has severe performance issues (>3000ms)
-                    overall_status = 'warning'
-                elif performance_warnings:
-                    # Site has moderate performance issues (1500-3000ms) - still mark as warning for visibility
-                    overall_status = 'warning'
-                else:
-                    # Site is operational (SEO warnings don't affect status)
-                    overall_status = 'online'
-                
-                # Calculate average response time
-                response_times = [r.response_time for r in check_results if r.response_time]
-                avg_response = sum(response_times) / len(response_times) if response_times else 0
-                
-                # Calculate uptime percentage based on recent checks
-                recent_checks = await db.checks.find(
-                    {
-                        "website_id": website['website_id'],
-                        "check_type": {"$in": ["ping", "uptime"]}
-                    },
-                    {"_id": 0, "status": 1}  # Only fetch status field
-                ).sort("timestamp", -1).limit(100).to_list(100)
-                
-                if recent_checks:
-                    successful_checks = len([c for c in recent_checks if c.get('status') == 'success'])
-                    uptime_percentage = (successful_checks / len(recent_checks)) * 100
-                else:
-                    uptime_percentage = 100.0
-                
-                # Update website status
-                await db.websites.update_one(
-                    {"website_id": website['website_id']},
-                    {"$set": {
-                        "status": overall_status,
-                        "last_check": datetime.now(timezone.utc).isoformat(),
-                        "avg_response_time": avg_response,
-                        "uptime_percentage": uptime_percentage
-                    }}
-                )
-                
+                    
+                    # Save check results
+                    for result in check_results:
+                        result_dict = result.model_dump()
+                        result_dict['timestamp'] = result_dict['timestamp'].isoformat()
+                        await db.checks.insert_one(result_dict)
+                    
+                    # Calculate overall status with intelligent logic
+                    # Priority: Critical failures > Performance failures > Everything else is online
+                    critical_checks = [r for r in check_results if r.check_type in ['ping', 'uptime']]
+                    critical_failures = [r for r in critical_checks if r.status == 'failure']
+                    
+                    performance_checks = [r for r in check_results if r.check_type == 'load_time']
+                    performance_failures = [r for r in performance_checks if r.status == 'failure']
+                    performance_warnings = [r for r in performance_checks if r.status == 'warning']
+                    
+                    # Determine status
+                    if critical_failures:
+                        # Site is unreachable
+                        overall_status = 'offline'
+                    elif performance_failures:
+                        # Site has severe performance issues (>3000ms)
+                        overall_status = 'warning'
+                    elif performance_warnings:
+                        # Site has moderate performance issues (1500-3000ms) - still mark as warning for visibility
+                        overall_status = 'warning'
+                    else:
+                        # Site is operational (SEO warnings don't affect status)
+                        overall_status = 'online'
+                    
+                    # Calculate average response time
+                    response_times = [r.response_time for r in check_results if r.response_time]
+                    avg_response = sum(response_times) / len(response_times) if response_times else 0
+                    
+                    # Calculate uptime percentage based on recent checks
+                    recent_checks = await db.checks.find(
+                        {
+                            "website_id": website['website_id'],
+                            "check_type": {"$in": ["ping", "uptime"]}
+                        },
+                        {"_id": 0, "status": 1}  # Only fetch status field
+                    ).sort("timestamp", -1).limit(100).to_list(100)
+                    
+                    if recent_checks:
+                        successful_checks = len([c for c in recent_checks if c.get('status') == 'success'])
+                        uptime_percentage = (successful_checks / len(recent_checks)) * 100
+                    else:
+                        uptime_percentage = 100.0
+                    
+                    # Update website status
+                    await db.websites.update_one(
+                        {"website_id": website['website_id']},
+                        {"$set": {
+                            "status": overall_status,
+                            "last_check": datetime.now(timezone.utc).isoformat(),
+                            "avg_response_time": avg_response,
+                            "uptime_percentage": uptime_percentage
+                        }}
+                    )
+                    
                     # Create alerts if necessary
                     if overall_status in ['offline', 'warning']:
                         await create_alert_and_notify(website, check_results)
