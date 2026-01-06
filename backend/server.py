@@ -997,15 +997,37 @@ async def get_alerts(limit: int = 100, current_user: dict = Depends(get_current_
 
 @api_router.patch("/alerts/{alert_id}/resolve")
 async def resolve_alert(alert_id: str, current_user: dict = Depends(get_current_user)):
+    alert = await db.alerts.find_one({"alert_id": alert_id}, {"_id": 0})
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    
+    resolved_at = datetime.now(timezone.utc)
+    
+    # Calculate resolution time
+    if isinstance(alert.get('timestamp'), str):
+        created_at = datetime.fromisoformat(alert['timestamp'])
+    else:
+        created_at = alert['timestamp']
+    
+    resolution_time = (resolved_at - created_at).total_seconds()
+    
     result = await db.alerts.update_one(
         {"alert_id": alert_id},
-        {"$set": {"resolved": True}}
+        {"$set": {
+            "resolved": True,
+            "resolved_at": resolved_at.isoformat(),
+            "resolution_time_seconds": resolution_time
+        }}
     )
     
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Alert not found")
     
-    return {"message": "Alert resolved"}
+    return {
+        "message": "Alert resolved",
+        "resolution_time_seconds": resolution_time,
+        "resolution_time_formatted": f"{int(resolution_time // 60)}m {int(resolution_time % 60)}s"
+    }
 
 # ==================== STATS ROUTES ====================
 
