@@ -11,18 +11,33 @@ export default function Settings() {
   const [user, setUser] = useState(null);
   const [resendApiKey, setResendApiKey] = useState('');
   const [senderEmail, setSenderEmail] = useState('');
+  const [testEmail, setTestEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isTestingEmail, setIsTestingEmail] = useState(false);
+  const [emailConfigured, setEmailConfigured] = useState(false);
 
   useEffect(() => {
     fetchUserData();
+    fetchEmailSettings();
   }, []);
 
   const fetchUserData = async () => {
     try {
       const response = await api.get('/auth/me');
       setUser(response.data);
+      setTestEmail(response.data.email);
     } catch (error) {
       toast.error('Failed to fetch user data');
+    }
+  };
+
+  const fetchEmailSettings = async () => {
+    try {
+      const response = await api.get('/settings/email');
+      setEmailConfigured(response.data.resend_api_key_configured);
+      setSenderEmail(response.data.sender_email);
+    } catch (error) {
+      console.error('Failed to fetch email settings');
     }
   };
 
@@ -30,8 +45,40 @@ export default function Settings() {
     e.preventDefault();
     setIsLoading(true);
     
-    toast.info('Email settings are configured in the backend .env file. Please update RESEND_API_KEY and SENDER_EMAIL there and restart the backend.');
-    setIsLoading(false);
+    try {
+      await api.post('/settings/email', null, {
+        params: {
+          resend_api_key: resendApiKey || undefined,
+          sender_email: senderEmail || undefined
+        }
+      });
+      toast.success('Email settings saved successfully!');
+      setResendApiKey('');
+      fetchEmailSettings();
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Failed to save email settings');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleTestEmail = async () => {
+    if (!testEmail) {
+      toast.error('Please enter a test email address');
+      return;
+    }
+    
+    setIsTestingEmail(true);
+    try {
+      await api.post('/settings/email/test', null, {
+        params: { test_email: testEmail }
+      });
+      toast.success(`Test email sent to ${testEmail}! Check your inbox.`);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Failed to send test email');
+    } finally {
+      setIsTestingEmail(false);
+    }
   };
 
   if (!user) {
