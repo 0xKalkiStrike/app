@@ -279,7 +279,15 @@ async def check_website_seo(url: str) -> Dict[str, Any]:
                 "score": f"{len([v for v in checks.values() if v])}/{len(checks)}"
             }
     except Exception as e:
-        return {"status": "failure", "error": str(e), "checks": {}, "issues": []}
+        import traceback
+        return {
+            "status": "failure", 
+            "error": str(e), 
+            "error_type": type(e).__name__,
+            "error_details": traceback.format_exc(),
+            "checks": {}, 
+            "issues": []
+        }
 
 async def perform_all_checks(website: dict) -> List[CheckResult]:
     import uuid
