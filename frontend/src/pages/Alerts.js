@@ -47,12 +47,13 @@ export default function Alerts() {
     setIsAlertDialogOpen(true);
   };
 
-  const getStatusColor = (status) => {
-    switch (status) {
-      case 'success': return 'bg-emerald-100 text-emerald-700 border-emerald-200';
-      case 'failure': return 'bg-rose-100 text-rose-700 border-rose-200';
-      case 'warning': return 'bg-amber-100 text-amber-700 border-amber-200';
-      default: return 'bg-slate-100 text-slate-700 border-slate-200';
+  const getSeverityColor = (severity) => {
+    switch (severity) {
+      case 'critical': return 'bg-red-100 text-red-700 border-red-300';
+      case 'high': return 'bg-orange-100 text-orange-700 border-orange-300';
+      case 'medium': return 'bg-amber-100 text-amber-700 border-amber-300';
+      case 'low': return 'bg-yellow-100 text-yellow-700 border-yellow-300';
+      default: return 'bg-slate-100 text-slate-700 border-slate-300';
     }
   };
 
