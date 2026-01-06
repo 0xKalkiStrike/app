@@ -172,8 +172,15 @@ async def check_website_ping(url: str) -> Dict[str, Any]:
                 "status_code": response.status_code
             }
     except Exception as e:
+        import traceback
         logger.error(f"Ping check failed for {url}: {str(e)}")
-        return {"status": "failure", "response_time": None, "error": str(e)}
+        return {
+            "status": "failure", 
+            "response_time": None, 
+            "error": str(e),
+            "error_type": type(e).__name__,
+            "error_details": traceback.format_exc()
+        }
 
 async def check_website_uptime(url: str) -> Dict[str, Any]:
     try:
