@@ -1,14 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, CheckCircle, AlertTriangle } from 'lucide-react';
+import { Bell, CheckCircle, AlertTriangle, AlertCircle, X, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
 
 export default function Alerts() {
+  const navigate = useNavigate();
   const [alerts, setAlerts] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState('all'); // all, unresolved, resolved
+  const [selectedAlert, setSelectedAlert] = useState(null);
+  const [isAlertDialogOpen, setIsAlertDialogOpen] = useState(false);
 
   useEffect(() => {
     fetchAlerts();
