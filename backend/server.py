@@ -798,13 +798,13 @@ async def run_monitoring_checks():
                     }}
                 )
                 
-                # Create alerts if necessary
-                if overall_status in ['offline', 'warning']:
-                    await create_alert_and_notify(website, check_results)
-                
-                logger.info(f"Checked website {website['name']}: {overall_status}")
-            except Exception as e:
-                logger.error(f"Error checking website {website.get('name', 'unknown')}: {str(e)}")
+                    # Create alerts if necessary
+                    if overall_status in ['offline', 'warning']:
+                        await create_alert_and_notify(website, check_results)
+                    
+                    logger.info(f"Checked website {website['name']}: {overall_status}")
+                except Exception as e:
+                    logger.error(f"Error checking website {website.get('name', 'unknown')}: {str(e)}")
             
             skip += batch_size
         
