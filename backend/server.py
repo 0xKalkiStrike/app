@@ -907,10 +907,59 @@ async def manual_check_website(website_id: str, background_tasks: BackgroundTask
     # Perform check in background
     async def perform_check():
         check_results = await perform_all_checks(website)
+        
+        # Save check results
         for result in check_results:
             result_dict = result.model_dump()
             result_dict['timestamp'] = result_dict['timestamp'].isoformat()
             await db.checks.insert_one(result_dict)
+        
+        # Calculate overall status with intelligent logic
+        critical_checks = [r for r in check_results if r.check_type in ['ping', 'uptime']]
+        critical_failures = [r for r in critical_checks if r.status == 'failure']
+        
+        performance_checks = [r for r in check_results if r.check_type == 'load_time']
+        performance_failures = [r for r in performance_checks if r.status == 'failure']
+        
+        if critical_failures:
+            overall_status = 'offline'
+        elif performance_failures:
+            overall_status = 'warning'
+        elif len([r for r in check_results if r.status == 'warning']) > 0:
+            overall_status = 'online'
+        else:
+            overall_status = 'online'
+        
+        # Calculate average response time
+        response_times = [r.response_time for r in check_results if r.response_time]
+        avg_response = sum(response_times) / len(response_times) if response_times else 0
+        
+        # Calculate uptime percentage
+        recent_checks = await db.checks.find(
+            {"website_id": website['website_id'], "check_type": {"$in": ["ping", "uptime"]}},
+            {"_id": 0}
+        ).sort("timestamp", -1).limit(100).to_list(100)
+        
+        if recent_checks:
+            successful_checks = len([c for c in recent_checks if c.get('status') == 'success'])
+            uptime_percentage = (successful_checks / len(recent_checks)) * 100
+        else:
+            uptime_percentage = 100.0
+        
+        # Update website status
+        await db.websites.update_one(
+            {"website_id": website['website_id']},
+            {"$set": {
+                "status": overall_status,
+                "last_check": datetime.now(timezone.utc).isoformat(),
+                "avg_response_time": avg_response,
+                "uptime_percentage": uptime_percentage
+            }}
+        )
+        
+        # Create alerts if necessary
+        if overall_status in ['offline', 'warning']:
+            await create_alert_and_notify(website, check_results)
     
     background_tasks.add_task(perform_check)
     return {"message": "Check initiated"}
