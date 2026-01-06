@@ -722,9 +722,20 @@ async def create_alert_and_notify(website: dict, check_results: List[CheckResult
 async def run_monitoring_checks():
     logger.info("Starting scheduled monitoring checks...")
     try:
-        websites = await db.websites.find({}, {"_id": 0}).to_list(1000)
+        # Process websites in batches of 50 for better performance
+        batch_size = 50
+        skip = 0
         
-        for website in websites:
+        while True:
+            websites = await db.websites.find(
+                {},
+                {"_id": 0}
+            ).skip(skip).limit(batch_size).to_list(batch_size)
+            
+            if not websites:
+                break
+            
+            for website in websites:
             try:
                 check_results = await perform_all_checks(website)
                 
