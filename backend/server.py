@@ -598,11 +598,18 @@ def generate_remediation_suggestions(failed_checks: List[CheckResult], root_caus
         })
     
     return sorted(suggestions, key=lambda x: {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}[x['priority']])
+
+async def create_alert_and_notify(website: dict, check_results: List[CheckResult]):
     import uuid
     
     failed_checks = [r for r in check_results if r.status in ['failure', 'warning']]
     if not failed_checks:
         return
+    
+    # Perform advanced error analysis
+    analysis = analyze_error_context(check_results, website)
+    root_cause = generate_root_cause_analysis(failed_checks)
+    remediations = generate_remediation_suggestions(failed_checks, root_cause)
     
     # Create alert with detailed check information
     alert_messages = []
@@ -619,19 +626,34 @@ def generate_remediation_suggestions(failed_checks: List[CheckResult], root_caus
             "details": check.details
         })
     
+    now = datetime.now(timezone.utc)
+    
     alert = Alert(
         alert_id=str(uuid.uuid4()),
         website_id=website['website_id'],
         website_name=website['name'],
         website_url=website['url'],
         alert_type="monitoring",
+        severity=analysis['severity'],
         message=" | ".join(alert_messages),
         failed_checks=failed_checks_data,
-        notified_users=[]
+        error_categories=analysis['categories'],
+        impact_analysis=analysis['impact'],
+        root_cause_analysis=root_cause,
+        remediation_suggestions=remediations,
+        affected_services=analysis['affected_services'],
+        notified_users=[],
+        first_occurrence=now,
+        last_occurrence=now
     )
     
     alert_dict = alert.model_dump()
     alert_dict['timestamp'] = alert_dict['timestamp'].isoformat()
+    alert_dict['first_occurrence'] = alert_dict['first_occurrence'].isoformat()
+    alert_dict['last_occurrence'] = alert_dict['last_occurrence'].isoformat()
+    if alert_dict.get('resolved_at'):
+        alert_dict['resolved_at'] = alert_dict['resolved_at'].isoformat()
+    
     await db.alerts.insert_one(alert_dict)
     
     # Get users to notify
@@ -648,17 +670,38 @@ def generate_remediation_suggestions(failed_checks: List[CheckResult], root_caus
     if resend.api_key and users_to_notify:
         for email in users_to_notify:
             try:
+                # Generate remediation steps HTML
+                remediation_html = ""
+                if remediations:
+                    remediation_html = "<h3>Recommended Actions:</h3><ol>"
+                    for rem in remediations[:3]:  # Top 3 suggestions
+                        remediation_html += f"<li><strong>{rem['title']}</strong> (Priority: {rem['priority'].upper()})<ul>"
+                        for step in rem['steps'][:3]:
+                            remediation_html += f"<li>{step}</li>"
+                        remediation_html += "</ul></li>"
+                    remediation_html += "</ol>"
+                
                 html_content = f"""
                 <html>
-                <body style="font-family: Arial, sans-serif; padding: 20px;">
-                    <h2 style="color: #F43F5E;">Website Alert: {website['name']}</h2>
-                    <p><strong>URL:</strong> {website['url']}</p>
-                    <p><strong>Alert Time:</strong> {alert.timestamp.strftime('%Y-%m-%d %H:%M:%S UTC')}</p>
-                    <h3>Issues Detected:</h3>
-                    <ul>
-                        {''.join([f"<li>{msg}</li>" for msg in alert_messages])}
-                    </ul>
-                    <p>Please check your monitoring dashboard for more details.</p>
+                <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc;">
+                    <div style="max-width: 600px; margin: 0 auto; background: white; border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+                        <h2 style="color: #F43F5E; margin-top: 0;">🚨 Website Alert: {website['name']}</h2>
+                        <div style="background: #fee; border-left: 4px solid #F43F5E; padding: 12px; margin: 16px 0;">
+                            <strong>Severity:</strong> {analysis['severity'].upper()}<br>
+                            <strong>URL:</strong> {website['url']}<br>
+                            <strong>Alert Time:</strong> {alert.timestamp.strftime('%Y-%m-%d %H:%M:%S UTC')}
+                        </div>
+                        <h3>Issues Detected:</h3>
+                        <ul>
+                            {''.join([f"<li>{msg}</li>" for msg in alert_messages])}
+                        </ul>
+                        {remediation_html}
+                        <div style="margin-top: 20px; padding: 12px; background: #f1f5f9; border-radius: 4px;">
+                            <p style="margin: 0; font-size: 14px; color: #64748b;">
+                                Please check your monitoring dashboard for complete error details, stack traces, and troubleshooting guidance.
+                            </p>
+                        </div>
+                    </div>
                 </body>
                 </html>
                 """
@@ -668,7 +711,7 @@ def generate_remediation_suggestions(failed_checks: List[CheckResult], root_caus
                     {
                         "from": SENDER_EMAIL,
                         "to": [email],
-                        "subject": f"Alert: {website['name']} - Monitoring Issues Detected",
+                        "subject": f"[{analysis['severity'].upper()}] Alert: {website['name']} - {len(failed_checks)} Issues Detected",
                         "html": html_content
                     }
                 )
