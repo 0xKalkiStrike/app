@@ -1,15 +1,22 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, BackgroundTasks, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timezone, timedelta
+from passlib.context import CryptContext
+import jwt
 import os
 import logging
+import asyncio
+import httpx
+import ssl
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
+from bs4 import BeautifulSoup
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+import resend
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,56 +26,672 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+# Security
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+security = HTTPBearer()
+SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'your-secret-key-change-in-production')
+ALGORITHM = "HS256"
 
-# Create a router with the /api prefix
+# Resend configuration
+resend.api_key = os.environ.get('RESEND_API_KEY', '')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+
+# Create the main app
+app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
+# ==================== MODELS ====================
+
+class UserRegister(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: str = "member"  # admin or member
+
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+class User(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    email: EmailStr
+    name: str
+    role: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str
+    user: User
+
+class WebsiteCreate(BaseModel):
+    name: str
+    url: str
+    group_id: Optional[str] = None
+
+class Website(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    website_id: str
+    name: str
+    url: str
+    group_id: Optional[str] = None
+    status: str = "unknown"  # online, offline, warning
+    last_check: Optional[datetime] = None
+    uptime_percentage: float = 100.0
+    avg_response_time: float = 0.0
+    created_by: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class GroupCreate(BaseModel):
+    name: str
+    website_ids: List[str] = []
+    member_emails: List[str] = []
+
+class Group(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    group_id: str
+    name: str
+    website_ids: List[str]
+    member_emails: List[str]
+    created_by: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class CheckResult(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    check_id: str
+    website_id: str
+    check_type: str  # ping, uptime, load_time, seo
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    status: str  # success, warning, failure
+    response_time: Optional[float] = None
+    details: Dict[str, Any] = {}
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class Alert(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    alert_id: str
+    website_id: str
+    website_name: str
+    alert_type: str
+    message: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    resolved: bool = False
+    notified_users: List[str] = []
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+# ==================== HELPER FUNCTIONS ====================
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+def hash_password(password: str) -> str:
+    return pwd_context.hash(password)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+def create_access_token(data: dict, expires_delta: timedelta = timedelta(days=7)):
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + expires_delta
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
+    try:
+        token = credentials.credentials
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        email: str = payload.get("sub")
+        if email is None:
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+        user = await db.users.find_one({"email": email}, {"_id": 0, "password": 0})
+        if user is None:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token has expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+def serialize_datetime(obj: Any) -> Any:
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    return obj
+
+# ==================== MONITORING FUNCTIONS ====================
+
+async def check_website_ping(url: str) -> Dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            start_time = asyncio.get_event_loop().time()
+            response = await client.get(url)
+            end_time = asyncio.get_event_loop().time()
+            response_time = (end_time - start_time) * 1000
+            
+            return {
+                "status": "success" if response.status_code < 500 else "failure",
+                "response_time": response_time,
+                "status_code": response.status_code
+            }
+    except Exception as e:
+        logger.error(f"Ping check failed for {url}: {str(e)}")
+        return {"status": "failure", "response_time": None, "error": str(e)}
+
+async def check_website_uptime(url: str) -> Dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(url)
+            return {
+                "status": "success" if 200 <= response.status_code < 400 else "warning",
+                "accessible": True,
+                "status_code": response.status_code
+            }
+    except Exception as e:
+        return {"status": "failure", "accessible": False, "error": str(e)}
+
+async def check_website_load_time(url: str) -> Dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            start_time = asyncio.get_event_loop().time()
+            response = await client.get(url)
+            end_time = asyncio.get_event_loop().time()
+            load_time = (end_time - start_time) * 1000
+            
+            status = "success"
+            if load_time > 3000:
+                status = "failure"
+            elif load_time > 1500:
+                status = "warning"
+            
+            return {
+                "status": status,
+                "load_time": load_time,
+                "threshold": "1500ms warning, 3000ms critical"
+            }
+    except Exception as e:
+        return {"status": "failure", "load_time": None, "error": str(e)}
+
+async def check_website_seo(url: str) -> Dict[str, Any]:
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            response = await client.get(url)
+            soup = BeautifulSoup(response.text, 'html.parser')
+            
+            issues = []
+            checks = {}
+            
+            # Meta title
+            title = soup.find('title')
+            checks['has_title'] = title is not None
+            if not title:
+                issues.append("Missing meta title")
+            elif len(title.string or "") > 60:
+                issues.append("Title too long (>60 chars)")
+            
+            # Meta description
+            description = soup.find('meta', attrs={'name': 'description'})
+            checks['has_description'] = description is not None
+            if not description:
+                issues.append("Missing meta description")
+            
+            # SSL/HTTPS
+            checks['is_https'] = url.startswith('https://')
+            if not checks['is_https']:
+                issues.append("Not using HTTPS")
+            
+            # Mobile viewport
+            viewport = soup.find('meta', attrs={'name': 'viewport'})
+            checks['has_viewport'] = viewport is not None
+            if not viewport:
+                issues.append("Missing viewport meta tag")
+            
+            # H1 tag
+            h1 = soup.find('h1')
+            checks['has_h1'] = h1 is not None
+            if not h1:
+                issues.append("Missing H1 tag")
+            
+            status = "success" if len(issues) == 0 else "warning" if len(issues) <= 2 else "failure"
+            
+            return {
+                "status": status,
+                "checks": checks,
+                "issues": issues,
+                "score": f"{len([v for v in checks.values() if v])}/{len(checks)}"
+            }
+    except Exception as e:
+        return {"status": "failure", "error": str(e), "checks": {}, "issues": []}
+
+async def perform_all_checks(website: dict) -> List[CheckResult]:
+    import uuid
+    results = []
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    # Ping check
+    ping_result = await check_website_ping(website['url'])
+    results.append(CheckResult(
+        check_id=str(uuid.uuid4()),
+        website_id=website['website_id'],
+        check_type="ping",
+        status=ping_result['status'],
+        response_time=ping_result.get('response_time'),
+        details=ping_result
+    ))
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    # Uptime check
+    uptime_result = await check_website_uptime(website['url'])
+    results.append(CheckResult(
+        check_id=str(uuid.uuid4()),
+        website_id=website['website_id'],
+        check_type="uptime",
+        status=uptime_result['status'],
+        details=uptime_result
+    ))
+    
+    # Load time check
+    load_result = await check_website_load_time(website['url'])
+    results.append(CheckResult(
+        check_id=str(uuid.uuid4()),
+        website_id=website['website_id'],
+        check_type="load_time",
+        status=load_result['status'],
+        response_time=load_result.get('load_time'),
+        details=load_result
+    ))
+    
+    # SEO check
+    seo_result = await check_website_seo(website['url'])
+    results.append(CheckResult(
+        check_id=str(uuid.uuid4()),
+        website_id=website['website_id'],
+        check_type="seo",
+        status=seo_result['status'],
+        details=seo_result
+    ))
+    
+    return results
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+async def create_alert_and_notify(website: dict, check_results: List[CheckResult]):
+    import uuid
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
+    failed_checks = [r for r in check_results if r.status in ['failure', 'warning']]
+    if not failed_checks:
+        return
+    
+    # Create alert
+    alert_messages = []
+    for check in failed_checks:
+        alert_messages.append(f"{check.check_type.upper()}: {check.status} - {check.details.get('error', 'Issues detected')}")
+    
+    alert = Alert(
+        alert_id=str(uuid.uuid4()),
+        website_id=website['website_id'],
+        website_name=website['name'],
+        alert_type="monitoring",
+        message=" | ".join(alert_messages),
+        notified_users=[]
+    )
+    
+    alert_dict = alert.model_dump()
+    alert_dict['timestamp'] = alert_dict['timestamp'].isoformat()
+    await db.alerts.insert_one(alert_dict)
+    
+    # Get users to notify
+    users_to_notify = []
+    if website.get('group_id'):
+        group = await db.groups.find_one({"group_id": website['group_id']}, {"_id": 0})
+        if group:
+            users_to_notify = group.get('member_emails', [])
+    else:
+        # Notify the creator
+        users_to_notify = [website['created_by']]
+    
+    # Send email notifications
+    if resend.api_key and users_to_notify:
+        for email in users_to_notify:
+            try:
+                html_content = f"""
+                <html>
+                <body style="font-family: Arial, sans-serif; padding: 20px;">
+                    <h2 style="color: #F43F5E;">Website Alert: {website['name']}</h2>
+                    <p><strong>URL:</strong> {website['url']}</p>
+                    <p><strong>Alert Time:</strong> {alert.timestamp.strftime('%Y-%m-%d %H:%M:%S UTC')}</p>
+                    <h3>Issues Detected:</h3>
+                    <ul>
+                        {''.join([f"<li>{msg}</li>" for msg in alert_messages])}
+                    </ul>
+                    <p>Please check your monitoring dashboard for more details.</p>
+                </body>
+                </html>
+                """
+                
+                await asyncio.to_thread(
+                    resend.Emails.send,
+                    {
+                        "from": SENDER_EMAIL,
+                        "to": [email],
+                        "subject": f"Alert: {website['name']} - Monitoring Issues Detected",
+                        "html": html_content
+                    }
+                )
+                logger.info(f"Alert email sent to {email} for website {website['name']}")
+            except Exception as e:
+                logger.error(f"Failed to send email to {email}: {str(e)}")
+
+async def run_monitoring_checks():
+    logger.info("Starting scheduled monitoring checks...")
+    try:
+        websites = await db.websites.find({}, {"_id": 0}).to_list(1000)
+        
+        for website in websites:
+            try:
+                check_results = await perform_all_checks(website)
+                
+                # Save check results
+                for result in check_results:
+                    result_dict = result.model_dump()
+                    result_dict['timestamp'] = result_dict['timestamp'].isoformat()
+                    await db.checks.insert_one(result_dict)
+                
+                # Calculate overall status
+                failure_count = len([r for r in check_results if r.status == 'failure'])
+                warning_count = len([r for r in check_results if r.status == 'warning'])
+                
+                if failure_count > 0:
+                    overall_status = 'offline'
+                elif warning_count > 0:
+                    overall_status = 'warning'
+                else:
+                    overall_status = 'online'
+                
+                # Calculate average response time
+                response_times = [r.response_time for r in check_results if r.response_time]
+                avg_response = sum(response_times) / len(response_times) if response_times else 0
+                
+                # Update website status
+                await db.websites.update_one(
+                    {"website_id": website['website_id']},
+                    {"$set": {
+                        "status": overall_status,
+                        "last_check": datetime.now(timezone.utc).isoformat(),
+                        "avg_response_time": avg_response
+                    }}
+                )
+                
+                # Create alerts if necessary
+                if overall_status in ['offline', 'warning']:
+                    await create_alert_and_notify(website, check_results)
+                
+                logger.info(f"Checked website {website['name']}: {overall_status}")
+            except Exception as e:
+                logger.error(f"Error checking website {website.get('name', 'unknown')}: {str(e)}")
+        
+        logger.info("Completed monitoring checks")
+    except Exception as e:
+        logger.error(f"Error in monitoring checks: {str(e)}")
+
+# ==================== AUTH ROUTES ====================
+
+@api_router.post("/auth/register", response_model=TokenResponse)
+async def register(user_data: UserRegister):
+    existing = await db.users.find_one({"email": user_data.email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    user_dict = {
+        "email": user_data.email,
+        "password": hash_password(user_data.password),
+        "name": user_data.name,
+        "role": user_data.role,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.users.insert_one(user_dict)
+    
+    token = create_access_token(data={"sub": user_data.email})
+    user = User(email=user_data.email, name=user_data.name, role=user_data.role)
+    
+    return TokenResponse(access_token=token, token_type="bearer", user=user)
+
+@api_router.post("/auth/login", response_model=TokenResponse)
+async def login(user_data: UserLogin):
+    user = await db.users.find_one({"email": user_data.email})
+    if not user or not verify_password(user_data.password, user['password']):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    token = create_access_token(data={"sub": user_data.email})
+    user_obj = User(
+        email=user['email'],
+        name=user['name'],
+        role=user['role']
+    )
+    
+    return TokenResponse(access_token=token, token_type="bearer", user=user_obj)
+
+@api_router.get("/auth/me", response_model=User)
+async def get_me(current_user: dict = Depends(get_current_user)):
+    return User(**current_user)
+
+# ==================== WEBSITE ROUTES ====================
+
+@api_router.post("/websites", response_model=Website)
+async def create_website(website_data: WebsiteCreate, current_user: dict = Depends(get_current_user)):
+    import uuid
+    
+    website = Website(
+        website_id=str(uuid.uuid4()),
+        name=website_data.name,
+        url=website_data.url,
+        group_id=website_data.group_id,
+        created_by=current_user['email']
+    )
+    
+    website_dict = website.model_dump()
+    website_dict['created_at'] = website_dict['created_at'].isoformat()
+    if website_dict['last_check']:
+        website_dict['last_check'] = website_dict['last_check'].isoformat()
+    
+    await db.websites.insert_one(website_dict)
+    return website
+
+@api_router.get("/websites", response_model=List[Website])
+async def get_websites(current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        websites = await db.websites.find({}, {"_id": 0}).to_list(1000)
+    else:
+        websites = await db.websites.find({"created_by": current_user['email']}, {"_id": 0}).to_list(1000)
+    
+    for website in websites:
+        if isinstance(website.get('created_at'), str):
+            website['created_at'] = datetime.fromisoformat(website['created_at'])
+        if website.get('last_check') and isinstance(website['last_check'], str):
+            website['last_check'] = datetime.fromisoformat(website['last_check'])
+    
+    return websites
+
+@api_router.get("/websites/{website_id}", response_model=Website)
+async def get_website(website_id: str, current_user: dict = Depends(get_current_user)):
+    website = await db.websites.find_one({"website_id": website_id}, {"_id": 0})
+    if not website:
+        raise HTTPException(status_code=404, detail="Website not found")
+    
+    if isinstance(website.get('created_at'), str):
+        website['created_at'] = datetime.fromisoformat(website['created_at'])
+    if website.get('last_check') and isinstance(website['last_check'], str):
+        website['last_check'] = datetime.fromisoformat(website['last_check'])
+    
+    return Website(**website)
+
+@api_router.delete("/websites/{website_id}")
+async def delete_website(website_id: str, current_user: dict = Depends(get_current_user)):
+    result = await db.websites.delete_one({"website_id": website_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Website not found")
+    return {"message": "Website deleted successfully"}
+
+@api_router.post("/websites/{website_id}/check")
+async def manual_check_website(website_id: str, background_tasks: BackgroundTasks, current_user: dict = Depends(get_current_user)):
+    website = await db.websites.find_one({"website_id": website_id}, {"_id": 0})
+    if not website:
+        raise HTTPException(status_code=404, detail="Website not found")
+    
+    # Perform check in background
+    async def perform_check():
+        check_results = await perform_all_checks(website)
+        for result in check_results:
+            result_dict = result.model_dump()
+            result_dict['timestamp'] = result_dict['timestamp'].isoformat()
+            await db.checks.insert_one(result_dict)
+    
+    background_tasks.add_task(perform_check)
+    return {"message": "Check initiated"}
+
+@api_router.get("/websites/{website_id}/checks")
+async def get_website_checks(website_id: str, limit: int = 100, current_user: dict = Depends(get_current_user)):
+    checks = await db.checks.find(
+        {"website_id": website_id},
+        {"_id": 0}
+    ).sort("timestamp", -1).limit(limit).to_list(limit)
+    
+    for check in checks:
+        if isinstance(check.get('timestamp'), str):
             check['timestamp'] = datetime.fromisoformat(check['timestamp'])
     
-    return status_checks
+    return checks
 
-# Include the router in the main app
+# ==================== GROUP ROUTES ====================
+
+@api_router.post("/groups", response_model=Group)
+async def create_group(group_data: GroupCreate, current_user: dict = Depends(get_current_user)):
+    import uuid
+    
+    group = Group(
+        group_id=str(uuid.uuid4()),
+        name=group_data.name,
+        website_ids=group_data.website_ids,
+        member_emails=group_data.member_emails,
+        created_by=current_user['email']
+    )
+    
+    group_dict = group.model_dump()
+    group_dict['created_at'] = group_dict['created_at'].isoformat()
+    
+    await db.groups.insert_one(group_dict)
+    return group
+
+@api_router.get("/groups", response_model=List[Group])
+async def get_groups(current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        groups = await db.groups.find({}, {"_id": 0}).to_list(1000)
+    else:
+        groups = await db.groups.find(
+            {"$or": [
+                {"created_by": current_user['email']},
+                {"member_emails": current_user['email']}
+            ]},
+            {"_id": 0}
+        ).to_list(1000)
+    
+    for group in groups:
+        if isinstance(group.get('created_at'), str):
+            group['created_at'] = datetime.fromisoformat(group['created_at'])
+    
+    return groups
+
+@api_router.get("/groups/{group_id}", response_model=Group)
+async def get_group(group_id: str, current_user: dict = Depends(get_current_user)):
+    group = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if not group:
+        raise HTTPException(status_code=404, detail="Group not found")
+    
+    if isinstance(group.get('created_at'), str):
+        group['created_at'] = datetime.fromisoformat(group['created_at'])
+    
+    return Group(**group)
+
+@api_router.put("/groups/{group_id}", response_model=Group)
+async def update_group(group_id: str, group_data: GroupCreate, current_user: dict = Depends(get_current_user)):
+    result = await db.groups.update_one(
+        {"group_id": group_id},
+        {"$set": {
+            "name": group_data.name,
+            "website_ids": group_data.website_ids,
+            "member_emails": group_data.member_emails
+        }}
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Group not found")
+    
+    group = await db.groups.find_one({"group_id": group_id}, {"_id": 0})
+    if isinstance(group.get('created_at'), str):
+        group['created_at'] = datetime.fromisoformat(group['created_at'])
+    
+    return Group(**group)
+
+@api_router.delete("/groups/{group_id}")
+async def delete_group(group_id: str, current_user: dict = Depends(get_current_user)):
+    result = await db.groups.delete_one({"group_id": group_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Group not found")
+    return {"message": "Group deleted successfully"}
+
+# ==================== ALERT ROUTES ====================
+
+@api_router.get("/alerts")
+async def get_alerts(limit: int = 100, current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        alerts = await db.alerts.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
+    else:
+        alerts = await db.alerts.find(
+            {"notified_users": current_user['email']},
+            {"_id": 0}
+        ).sort("timestamp", -1).limit(limit).to_list(limit)
+    
+    for alert in alerts:
+        if isinstance(alert.get('timestamp'), str):
+            alert['timestamp'] = datetime.fromisoformat(alert['timestamp'])
+    
+    return alerts
+
+@api_router.patch("/alerts/{alert_id}/resolve")
+async def resolve_alert(alert_id: str, current_user: dict = Depends(get_current_user)):
+    result = await db.alerts.update_one(
+        {"alert_id": alert_id},
+        {"$set": {"resolved": True}}
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    
+    return {"message": "Alert resolved"}
+
+# ==================== STATS ROUTES ====================
+
+@api_router.get("/stats/dashboard")
+async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        total_websites = await db.websites.count_documents({})
+        websites = await db.websites.find({}, {"_id": 0}).to_list(1000)
+    else:
+        total_websites = await db.websites.count_documents({"created_by": current_user['email']})
+        websites = await db.websites.find({"created_by": current_user['email']}, {"_id": 0}).to_list(1000)
+    
+    online_count = len([w for w in websites if w.get('status') == 'online'])
+    offline_count = len([w for w in websites if w.get('status') == 'offline'])
+    warning_count = len([w for w in websites if w.get('status') == 'warning'])
+    
+    total_alerts = await db.alerts.count_documents({"resolved": False})
+    
+    return {
+        "total_websites": total_websites,
+        "online": online_count,
+        "offline": offline_count,
+        "warning": warning_count,
+        "unresolved_alerts": total_alerts
+    }
+
+# Include router
 app.include_router(api_router)
 
+# Middleware
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -77,13 +700,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+# Scheduler
+scheduler = AsyncIOScheduler()
+
+@app.on_event("startup")
+async def startup_event():
+    scheduler.add_job(run_monitoring_checks, 'interval', minutes=15, id='monitoring_checks')
+    scheduler.start()
+    logger.info("Scheduler started - monitoring checks every 15 minutes")
 
 @app.on_event("shutdown")
-async def shutdown_db_client():
+async def shutdown_event():
+    scheduler.shutdown()
     client.close()
+    logger.info("Application shutdown")
