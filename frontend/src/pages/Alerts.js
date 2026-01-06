@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Bell, CheckCircle, AlertTriangle, AlertCircle, X, ExternalLink } from 'lucide-react';
+import { Bell, CheckCircle, AlertTriangle, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import api from '@/lib/api';
+import { AlertDetailsModal } from '@/components/AlertDetailsModal';
 
 export default function Alerts() {
   const navigate = useNavigate();
