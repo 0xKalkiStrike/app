@@ -1082,17 +1082,45 @@ async def delete_group(group_id: str, current_user: dict = Depends(get_current_u
 
 @api_router.get("/alerts")
 async def get_alerts(limit: int = 100, current_user: dict = Depends(get_current_user)):
+    # Limit to reasonable size
+    limit = min(limit, 200)
+    
+    # Use projection to fetch only needed fields for list view
+    projection = {
+        "_id": 0,
+        "alert_id": 1,
+        "website_id": 1,
+        "website_name": 1,
+        "website_url": 1,
+        "severity": 1,
+        "message": 1,
+        "timestamp": 1,
+        "resolved": 1,
+        "resolved_at": 1,
+        "resolution_time_seconds": 1,
+        "error_categories": 1,
+        "failed_checks": 1,
+        "impact_analysis": 1,
+        "root_cause_analysis": 1,
+        "remediation_suggestions": 1
+    }
+    
     if current_user['role'] == 'admin':
-        alerts = await db.alerts.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
+        alerts = await db.alerts.find(
+            {},
+            projection
+        ).sort("timestamp", -1).limit(limit).to_list(limit)
     else:
         alerts = await db.alerts.find(
             {"notified_users": current_user['email']},
-            {"_id": 0}
+            projection
         ).sort("timestamp", -1).limit(limit).to_list(limit)
     
     for alert in alerts:
         if isinstance(alert.get('timestamp'), str):
             alert['timestamp'] = datetime.fromisoformat(alert['timestamp'])
+        if alert.get('resolved_at') and isinstance(alert['resolved_at'], str):
+            alert['resolved_at'] = datetime.fromisoformat(alert['resolved_at'])
     
     return alerts
 
