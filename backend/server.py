@@ -735,29 +735,26 @@ async def run_monitoring_checks():
                     await db.checks.insert_one(result_dict)
                 
                 # Calculate overall status with intelligent logic
-                # Only critical checks (ping, uptime) determine if site is offline
+                # Priority: Critical failures > Performance failures > Everything else is online
                 critical_checks = [r for r in check_results if r.check_type in ['ping', 'uptime']]
                 critical_failures = [r for r in critical_checks if r.status == 'failure']
                 
-                # Performance checks
                 performance_checks = [r for r in check_results if r.check_type == 'load_time']
                 performance_failures = [r for r in performance_checks if r.status == 'failure']
+                performance_warnings = [r for r in performance_checks if r.status == 'warning']
                 
-                # SEO checks (informational only, shouldn't mark site as down)
-                seo_checks = [r for r in check_results if r.check_type == 'seo']
-                
-                # Determine status based on priority
+                # Determine status
                 if critical_failures:
-                    # Site is truly offline - can't be reached
+                    # Site is unreachable
                     overall_status = 'offline'
                 elif performance_failures:
-                    # Site is reachable but has severe performance issues
+                    # Site has severe performance issues (>3000ms)
                     overall_status = 'warning'
-                elif len([r for r in check_results if r.status == 'warning']) > 0:
-                    # Minor issues (like SEO) - site is still operational
-                    overall_status = 'online'
+                elif performance_warnings:
+                    # Site has moderate performance issues (1500-3000ms) - still mark as warning for visibility
+                    overall_status = 'warning'
                 else:
-                    # Everything is perfect
+                    # Site is operational (SEO warnings don't affect status)
                     overall_status = 'online'
                 
                 # Calculate average response time
