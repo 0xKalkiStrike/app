@@ -346,17 +346,29 @@ async def create_alert_and_notify(website: dict, check_results: List[CheckResult
     if not failed_checks:
         return
     
-    # Create alert
+    # Create alert with detailed check information
     alert_messages = []
+    failed_checks_data = []
+    
     for check in failed_checks:
         alert_messages.append(f"{check.check_type.upper()}: {check.status} - {check.details.get('error', 'Issues detected')}")
+        failed_checks_data.append({
+            "check_id": check.check_id,
+            "check_type": check.check_type,
+            "status": check.status,
+            "timestamp": check.timestamp.isoformat(),
+            "response_time": check.response_time,
+            "details": check.details
+        })
     
     alert = Alert(
         alert_id=str(uuid.uuid4()),
         website_id=website['website_id'],
         website_name=website['name'],
+        website_url=website['url'],
         alert_type="monitoring",
         message=" | ".join(alert_messages),
+        failed_checks=failed_checks_data,
         notified_users=[]
     )
     
