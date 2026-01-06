@@ -764,13 +764,26 @@ async def run_monitoring_checks():
                 response_times = [r.response_time for r in check_results if r.response_time]
                 avg_response = sum(response_times) / len(response_times) if response_times else 0
                 
+                # Calculate uptime percentage based on recent checks
+                recent_checks = await db.checks.find(
+                    {"website_id": website['website_id'], "check_type": {"$in": ["ping", "uptime"]}},
+                    {"_id": 0}
+                ).sort("timestamp", -1).limit(100).to_list(100)
+                
+                if recent_checks:
+                    successful_checks = len([c for c in recent_checks if c.get('status') == 'success'])
+                    uptime_percentage = (successful_checks / len(recent_checks)) * 100
+                else:
+                    uptime_percentage = 100.0
+                
                 # Update website status
                 await db.websites.update_one(
                     {"website_id": website['website_id']},
                     {"$set": {
                         "status": overall_status,
                         "last_check": datetime.now(timezone.utc).isoformat(),
-                        "avg_response_time": avg_response
+                        "avg_response_time": avg_response,
+                        "uptime_percentage": uptime_percentage
                     }}
                 )
                 
