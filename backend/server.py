@@ -1104,6 +1104,133 @@ async def resolve_alert(alert_id: str, current_user: dict = Depends(get_current_
         "resolution_time_formatted": f"{int(resolution_time // 60)}m {int(resolution_time % 60)}s"
     }
 
+# ==================== SETTINGS ROUTES ====================
+
+@api_router.get("/settings/email")
+async def get_email_settings(current_user: dict = Depends(get_current_user)):
+    """Get current email notification settings"""
+    if current_user['role'] != 'admin':
+        raise HTTPException(status_code=403, detail="Only admins can view email settings")
+    
+    return {
+        "resend_api_key_configured": bool(os.environ.get('RESEND_API_KEY')),
+        "sender_email": os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+    }
+
+@api_router.post("/settings/email")
+async def update_email_settings(
+    resend_api_key: str = None,
+    sender_email: str = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update email notification settings"""
+    if current_user['role'] != 'admin':
+        raise HTTPException(status_code=403, detail="Only admins can update email settings")
+    
+    # Update environment file
+    env_path = ROOT_DIR / '.env'
+    
+    try:
+        # Read current .env file
+        env_lines = []
+        if env_path.exists():
+            with open(env_path, 'r') as f:
+                env_lines = f.readlines()
+        
+        # Update or add keys
+        updated_lines = []
+        resend_key_found = False
+        sender_email_found = False
+        
+        for line in env_lines:
+            if line.startswith('RESEND_API_KEY='):
+                if resend_api_key is not None:
+                    updated_lines.append(f'RESEND_API_KEY="{resend_api_key}"\n')
+                    resend_key_found = True
+                else:
+                    updated_lines.append(line)
+                    resend_key_found = True
+            elif line.startswith('SENDER_EMAIL='):
+                if sender_email is not None:
+                    updated_lines.append(f'SENDER_EMAIL="{sender_email}"\n')
+                    sender_email_found = True
+                else:
+                    updated_lines.append(line)
+                    sender_email_found = True
+            else:
+                updated_lines.append(line)
+        
+        # Add keys if not found
+        if not resend_key_found and resend_api_key is not None:
+            updated_lines.append(f'RESEND_API_KEY="{resend_api_key}"\n')
+        if not sender_email_found and sender_email is not None:
+            updated_lines.append(f'SENDER_EMAIL="{sender_email}"\n')
+        
+        # Write back to file
+        with open(env_path, 'w') as f:
+            f.writelines(updated_lines)
+        
+        # Update runtime environment variables
+        if resend_api_key is not None:
+            os.environ['RESEND_API_KEY'] = resend_api_key
+            resend.api_key = resend_api_key
+        if sender_email is not None:
+            os.environ['SENDER_EMAIL'] = sender_email
+        
+        logger.info(f"Email settings updated by {current_user['email']}")
+        
+        return {
+            "message": "Email settings updated successfully",
+            "resend_api_key_configured": bool(resend_api_key or os.environ.get('RESEND_API_KEY')),
+            "sender_email": sender_email or os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+        }
+    except Exception as e:
+        logger.error(f"Failed to update email settings: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to update settings: {str(e)}")
+
+@api_router.post("/settings/email/test")
+async def test_email_notification(
+    test_email: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Send a test email notification"""
+    if not os.environ.get('RESEND_API_KEY'):
+        raise HTTPException(status_code=400, detail="Resend API key not configured")
+    
+    try:
+        html_content = f"""
+        <html>
+        <body style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc;">
+            <div style="max-width: 600px; margin: 0 auto; background: white; border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+                <h2 style="color: #6366f1; margin-top: 0;">✅ Test Email Notification</h2>
+                <p>This is a test email from <strong>Web Watchdog</strong> monitoring system.</p>
+                <p>If you're seeing this, your email notifications are configured correctly!</p>
+                <div style="margin-top: 20px; padding: 12px; background: #f1f5f9; border-radius: 4px;">
+                    <p style="margin: 0; font-size: 14px; color: #64748b;">
+                        Sent by: {current_user['name']} ({current_user['email']})
+                    </p>
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+        
+        await asyncio.to_thread(
+            resend.Emails.send,
+            {
+                "from": os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev'),
+                "to": [test_email],
+                "subject": "Test Email - Web Watchdog Monitoring",
+                "html": html_content
+            }
+        )
+        
+        logger.info(f"Test email sent to {test_email} by {current_user['email']}")
+        return {"message": f"Test email sent successfully to {test_email}"}
+    except Exception as e:
+        logger.error(f"Failed to send test email: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to send test email: {str(e)}")
+
 # ==================== STATS ROUTES ====================
 
 @api_router.get("/stats/dashboard")
