@@ -736,8 +736,8 @@ async def run_monitoring_checks():
                 break
             
             for website in websites:
-            try:
-                check_results = await perform_all_checks(website)
+                try:
+                    check_results = await perform_all_checks(website)
                 
                 # Save check results
                 for result in check_results:
