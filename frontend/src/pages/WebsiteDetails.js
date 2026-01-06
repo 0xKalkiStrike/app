@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Globe, Activity, Clock, Search } from 'lucide-react';
+import { ArrowLeft, Globe, Activity, Clock, Search, AlertCircle, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { toast } from 'sonner';
 import api from '@/lib/api';
@@ -13,6 +14,8 @@ export default function WebsiteDetails() {
   const [website, setWebsite] = useState(null);
   const [checks, setChecks] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [selectedError, setSelectedError] = useState(null);
+  const [isErrorDialogOpen, setIsErrorDialogOpen] = useState(false);
 
   useEffect(() => {
     fetchWebsiteDetails();
