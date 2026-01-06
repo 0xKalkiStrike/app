@@ -802,6 +802,8 @@ async def run_monitoring_checks():
                 logger.info(f"Checked website {website['name']}: {overall_status}")
             except Exception as e:
                 logger.error(f"Error checking website {website.get('name', 'unknown')}: {str(e)}")
+            
+            skip += batch_size
         
         logger.info("Completed monitoring checks")
     except Exception as e:
