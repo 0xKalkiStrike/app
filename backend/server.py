@@ -917,13 +917,14 @@ async def manual_check_website(website_id: str, background_tasks: BackgroundTask
         
         performance_checks = [r for r in check_results if r.check_type == 'load_time']
         performance_failures = [r for r in performance_checks if r.status == 'failure']
+        performance_warnings = [r for r in performance_checks if r.status == 'warning']
         
         if critical_failures:
             overall_status = 'offline'
         elif performance_failures:
             overall_status = 'warning'
-        elif len([r for r in check_results if r.status == 'warning']) > 0:
-            overall_status = 'online'
+        elif performance_warnings:
+            overall_status = 'warning'
         else:
             overall_status = 'online'
         
