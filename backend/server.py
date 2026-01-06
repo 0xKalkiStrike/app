@@ -350,7 +350,254 @@ async def perform_all_checks(website: dict) -> List[CheckResult]:
     
     return results
 
-async def create_alert_and_notify(website: dict, check_results: List[CheckResult]):
+def analyze_error_context(check_results: List[CheckResult], website: dict) -> Dict[str, Any]:
+    """Advanced error analysis and categorization"""
+    failed_checks = [r for r in check_results if r.status in ['failure', 'warning']]
+    
+    # Categorize errors
+    categories = set()
+    error_types = []
+    affected_services = []
+    
+    for check in failed_checks:
+        error_type = check.details.get('error_type', 'Unknown')
+        error_types.append(error_type)
+        
+        # Categorize by error type
+        if error_type in ['ConnectError', 'ConnectTimeout', 'TimeoutError']:
+            categories.add('connectivity')
+            affected_services.append('network')
+        elif error_type in ['SSLError', 'CertificateError']:
+            categories.add('security')
+            affected_services.append('ssl_certificate')
+        elif error_type in ['HTTPError']:
+            categories.add('configuration')
+            affected_services.append('web_server')
+        
+        # Categorize by check type
+        if check.check_type == 'seo':
+            categories.add('seo')
+        elif check.check_type in ['load_time', 'ping']:
+            categories.add('performance')
+    
+    # Determine severity
+    failure_count = len([r for r in failed_checks if r.status == 'failure'])
+    warning_count = len([r for r in failed_checks if r.status == 'warning'])
+    
+    if failure_count >= 3:
+        severity = 'critical'
+    elif failure_count >= 2:
+        severity = 'high'
+    elif failure_count >= 1:
+        severity = 'medium'
+    else:
+        severity = 'low'
+    
+    # Impact analysis
+    impact = {
+        'user_facing': failure_count > 0,
+        'availability_impact': any(c.check_type in ['uptime', 'ping'] and c.status == 'failure' for c in failed_checks),
+        'performance_impact': any(c.check_type == 'load_time' and c.response_time and c.response_time > 3000 for c in failed_checks),
+        'seo_impact': any(c.check_type == 'seo' and c.status in ['failure', 'warning'] for c in failed_checks),
+        'estimated_downtime': 'complete' if failure_count >= 3 else 'partial' if failure_count >= 2 else 'none'
+    }
+    
+    return {
+        'categories': list(categories),
+        'severity': severity,
+        'error_types': error_types,
+        'affected_services': list(set(affected_services)),
+        'impact': impact
+    }
+
+def generate_root_cause_analysis(failed_checks: List[CheckResult]) -> Dict[str, Any]:
+    """Generate intelligent root cause analysis"""
+    root_causes = []
+    confidence_scores = {}
+    
+    # Analyze error patterns
+    error_types = [c.details.get('error_type', '') for c in failed_checks]
+    error_messages = [c.details.get('error', '') for c in failed_checks]
+    
+    # DNS/Connectivity issues
+    if any('Name or service not known' in str(e) for e in error_messages):
+        root_causes.append({
+            'category': 'DNS Resolution Failure',
+            'description': 'The domain name cannot be resolved to an IP address',
+            'likely_causes': [
+                'DNS server is down or unreachable',
+                'Domain name does not exist or has expired',
+                'DNS propagation is still in progress',
+                'Local DNS cache is corrupted'
+            ],
+            'confidence': 95
+        })
+        confidence_scores['dns'] = 95
+    
+    # Connection timeout issues
+    if any('Timeout' in str(e) for e in error_types):
+        root_causes.append({
+            'category': 'Connection Timeout',
+            'description': 'Server is not responding within the expected time',
+            'likely_causes': [
+                'Server is overloaded with requests',
+                'Network congestion or slow connection',
+                'Firewall blocking the connection',
+                'Server process has crashed or hung'
+            ],
+            'confidence': 85
+        })
+        confidence_scores['timeout'] = 85
+    
+    # SSL/Certificate issues
+    if any('SSL' in str(e) for e in error_types):
+        root_causes.append({
+            'category': 'SSL/TLS Certificate Error',
+            'description': 'SSL certificate validation failed',
+            'likely_causes': [
+                'Certificate has expired',
+                'Certificate is self-signed or untrusted',
+                'Certificate chain is incomplete',
+                'Certificate does not match the domain'
+            ],
+            'confidence': 90
+        })
+        confidence_scores['ssl'] = 90
+    
+    # Performance degradation
+    load_time_checks = [c for c in failed_checks if c.check_type == 'load_time']
+    if load_time_checks:
+        avg_load = sum(c.response_time for c in load_time_checks if c.response_time) / len(load_time_checks)
+        if avg_load > 5000:
+            root_causes.append({
+                'category': 'Severe Performance Degradation',
+                'description': f'Average load time is {avg_load:.0f}ms (expected <1500ms)',
+                'likely_causes': [
+                    'Database query optimization needed',
+                    'Server resources exhausted (CPU/Memory)',
+                    'Large unoptimized assets being loaded',
+                    'CDN misconfiguration or unavailability'
+                ],
+                'confidence': 80
+            })
+            confidence_scores['performance'] = 80
+    
+    # SEO issues
+    seo_checks = [c for c in failed_checks if c.check_type == 'seo']
+    if seo_checks:
+        issues = []
+        for check in seo_checks:
+            if check.details.get('issues'):
+                issues.extend(check.details['issues'])
+        
+        if issues:
+            root_causes.append({
+                'category': 'SEO Configuration Issues',
+                'description': f'{len(issues)} SEO issues detected',
+                'likely_causes': issues[:5],  # Top 5 issues
+                'confidence': 70
+            })
+            confidence_scores['seo'] = 70
+    
+    return {
+        'root_causes': root_causes,
+        'confidence_scores': confidence_scores,
+        'primary_cause': root_causes[0] if root_causes else None
+    }
+
+def generate_remediation_suggestions(failed_checks: List[CheckResult], root_cause: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Generate actionable remediation suggestions"""
+    suggestions = []
+    
+    error_types = [c.details.get('error_type', '') for c in failed_checks]
+    
+    # DNS issues
+    if any('Name or service not known' in c.details.get('error', '') for c in failed_checks):
+        suggestions.append({
+            'priority': 'critical',
+            'title': 'Verify DNS Configuration',
+            'steps': [
+                'Check if domain is registered and not expired',
+                'Verify DNS records are correctly configured (A, AAAA, CNAME)',
+                'Test DNS resolution: `nslookup yourdomain.com`',
+                'Clear DNS cache: `sudo systemd-resolve --flush-caches`',
+                'Wait 24-48 hours for DNS propagation if recently changed'
+            ],
+            'estimated_time': '15-30 minutes',
+            'documentation': 'https://developers.google.com/speed/docs/insights/Server'
+        })
+    
+    # Connection timeout
+    if any('Timeout' in str(e) for e in error_types):
+        suggestions.append({
+            'priority': 'high',
+            'title': 'Resolve Connection Timeouts',
+            'steps': [
+                'Check server status and resource usage (CPU, RAM, disk)',
+                'Review server logs for errors: `/var/log/nginx/error.log` or similar',
+                'Verify firewall rules allow incoming connections',
+                'Test connection from different locations',
+                'Consider scaling server resources if consistently overloaded'
+            ],
+            'estimated_time': '20-45 minutes',
+            'documentation': 'https://www.nginx.com/blog/tuning-nginx/'
+        })
+    
+    # SSL issues
+    if any('SSL' in str(e) for e in error_types):
+        suggestions.append({
+            'priority': 'critical',
+            'title': 'Fix SSL Certificate Issues',
+            'steps': [
+                'Check certificate expiration: `openssl s_client -connect yourdomain.com:443`',
+                'Renew certificate if expired (Let\'s Encrypt: `certbot renew`)',
+                'Verify certificate chain is complete',
+                'Ensure certificate matches domain name',
+                'Test SSL configuration: https://www.ssllabs.com/ssltest/'
+            ],
+            'estimated_time': '10-20 minutes',
+            'documentation': 'https://letsencrypt.org/docs/'
+        })
+    
+    # Performance issues
+    load_checks = [c for c in failed_checks if c.check_type == 'load_time' and c.response_time]
+    if load_checks:
+        avg_time = sum(c.response_time for c in load_checks) / len(load_checks)
+        if avg_time > 3000:
+            suggestions.append({
+                'priority': 'high',
+                'title': 'Optimize Website Performance',
+                'steps': [
+                    'Enable caching (browser, server, CDN)',
+                    'Optimize and compress images',
+                    'Minify CSS, JavaScript, and HTML',
+                    'Enable gzip/brotli compression',
+                    'Use a CDN for static assets',
+                    'Optimize database queries and add indexes'
+                ],
+                'estimated_time': '1-3 hours',
+                'documentation': 'https://web.dev/performance/'
+            })
+    
+    # SEO issues
+    seo_checks = [c for c in failed_checks if c.check_type == 'seo']
+    if seo_checks:
+        suggestions.append({
+            'priority': 'medium',
+            'title': 'Fix SEO Issues',
+            'steps': [
+                'Add missing meta tags (title, description, viewport)',
+                'Implement HTTPS if not already enabled',
+                'Add H1 tag to main content',
+                'Optimize meta description (150-160 characters)',
+                'Add Open Graph and Twitter Card tags',
+                'Submit sitemap to search engines'
+            ],
+            'estimated_time': '30-60 minutes',
+            'documentation': 'https://developers.google.com/search/docs/beginner/seo-starter-guide'
+        })
+    
+    return sorted(suggestions, key=lambda x: {'critical': 0, 'high': 1, 'medium': 2, 'low': 3}[x['priority']])
     import uuid
     
     failed_checks = [r for r in check_results if r.status in ['failure', 'warning']]
