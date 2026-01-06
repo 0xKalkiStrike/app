@@ -192,7 +192,14 @@ async def check_website_uptime(url: str) -> Dict[str, Any]:
                 "status_code": response.status_code
             }
     except Exception as e:
-        return {"status": "failure", "accessible": False, "error": str(e)}
+        import traceback
+        return {
+            "status": "failure", 
+            "accessible": False, 
+            "error": str(e),
+            "error_type": type(e).__name__,
+            "error_details": traceback.format_exc()
+        }
 
 async def check_website_load_time(url: str) -> Dict[str, Any]:
     try:
