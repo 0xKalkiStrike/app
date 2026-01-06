@@ -129,18 +129,35 @@ export default function Settings() {
             <Mail className="w-6 h-6 mr-2 text-indigo-500" />
             Email Notification Settings
           </h2>
+          
+          {/* Status Badge */}
+          <div className="mb-4">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium text-slate-700">Status:</span>
+              <span className={`px-3 py-1 text-xs font-bold rounded-full ${
+                emailConfigured 
+                  ? 'bg-emerald-100 text-emerald-700 border border-emerald-200' 
+                  : 'bg-amber-100 text-amber-700 border border-amber-200'
+              }`}>
+                {emailConfigured ? '✓ Configured' : '⚠ Not Configured'}
+              </span>
+            </div>
+          </div>
+
           <form onSubmit={handleSaveEmailSettings} className="space-y-4" data-testid="email-settings-form">
             <div>
               <Label htmlFor="resend-key">Resend API Key</Label>
               <Input
                 id="resend-key"
                 type="password"
-                placeholder="re_xxxxxxxxxxxxx"
+                placeholder={emailConfigured ? "••••••••••••••••••••" : "re_xxxxxxxxxxxxx"}
                 value={resendApiKey}
                 onChange={(e) => setResendApiKey(e.target.value)}
                 data-testid="resend-api-key-input"
               />
-              <p className="text-xs text-slate-500 mt-1">Get your API key from <a href="https://resend.com/api-keys" target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:underline">resend.com/api-keys</a></p>
+              <p className="text-xs text-slate-500 mt-1">
+                Get your API key from <a href="https://resend.com/api-keys" target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:underline">resend.com/api-keys</a> (Free: 100 emails/day)
+              </p>
             </div>
             <div>
               <Label htmlFor="sender-email">Sender Email</Label>
@@ -154,11 +171,38 @@ export default function Settings() {
               />
               <p className="text-xs text-slate-500 mt-1">Use onboarding@resend.dev for testing or your verified domain</p>
             </div>
-            <Button type="submit" disabled={isLoading} data-testid="save-email-settings-btn">
+            <Button type="submit" disabled={isLoading} className="bg-indigo-500 hover:bg-indigo-600" data-testid="save-email-settings-btn">
               <Save className="w-4 h-4 mr-2" />
               {isLoading ? 'Saving...' : 'Save Settings'}
             </Button>
           </form>
+
+          {/* Test Email Section */}
+          {emailConfigured && (
+            <div className="mt-6 pt-6 border-t border-slate-200">
+              <h3 className="text-lg font-semibold text-slate-800 mb-4">Test Email Notifications</h3>
+              <div className="flex gap-2">
+                <Input
+                  type="email"
+                  placeholder="test@example.com"
+                  value={testEmail}
+                  onChange={(e) => setTestEmail(e.target.value)}
+                  className="flex-1"
+                  data-testid="test-email-input"
+                />
+                <Button 
+                  onClick={handleTestEmail} 
+                  disabled={isTestingEmail}
+                  variant="outline"
+                  className="border-indigo-200 text-indigo-600 hover:bg-indigo-50"
+                  data-testid="send-test-email-btn"
+                >
+                  {isTestingEmail ? 'Sending...' : 'Send Test Email'}
+                </Button>
+              </div>
+              <p className="text-xs text-slate-500 mt-2">Send a test email to verify your configuration</p>
+            </div>
+          )}
         </Card>
 
         {/* Browser Notifications */}
