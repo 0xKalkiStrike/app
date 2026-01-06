@@ -861,11 +861,24 @@ async def create_website(website_data: WebsiteCreate, current_user: dict = Depen
     return website
 
 @api_router.get("/websites", response_model=List[Website])
-async def get_websites(current_user: dict = Depends(get_current_user)):
+async def get_websites(
+    skip: int = 0,
+    limit: int = 100,
+    current_user: dict = Depends(get_current_user)
+):
+    # Limit to reasonable page size
+    limit = min(limit, 100)
+    
     if current_user['role'] == 'admin':
-        websites = await db.websites.find({}, {"_id": 0}).to_list(1000)
+        websites = await db.websites.find(
+            {},
+            {"_id": 0}
+        ).skip(skip).limit(limit).to_list(limit)
     else:
-        websites = await db.websites.find({"created_by": current_user['email']}, {"_id": 0}).to_list(1000)
+        websites = await db.websites.find(
+            {"created_by": current_user['email']},
+            {"_id": 0}
+        ).skip(skip).limit(limit).to_list(limit)
     
     for website in websites:
         if isinstance(website.get('created_at'), str):
