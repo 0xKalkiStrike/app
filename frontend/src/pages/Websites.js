@@ -15,7 +15,7 @@ export default function Websites() {
   const [groups, setGroups] = useState([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [formData, setFormData] = useState({ name: '', url: '', group_id: '' });
+  const [formData, setFormData] = useState({ name: '', url: '', group_id: 'none' });
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
