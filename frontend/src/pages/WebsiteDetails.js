@@ -52,6 +52,13 @@ export default function WebsiteDetails() {
     }
   };
 
+  const handleErrorClick = (check) => {
+    if (check.details?.error) {
+      setSelectedError(check);
+      setIsErrorDialogOpen(true);
+    }
+  };
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full">
