@@ -117,11 +117,22 @@ class Alert(BaseModel):
     website_name: str
     website_url: str
     alert_type: str
+    severity: str = "medium"  # critical, high, medium, low
     message: str
     failed_checks: List[Dict[str, Any]] = []
+    error_categories: List[str] = []  # connectivity, performance, security, seo, configuration
+    impact_analysis: Dict[str, Any] = {}
+    root_cause_analysis: Dict[str, Any] = {}
+    remediation_suggestions: List[Dict[str, Any]] = []
+    affected_services: List[str] = []
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved: bool = False
+    resolved_at: Optional[datetime] = None
+    resolution_time_seconds: Optional[float] = None
     notified_users: List[str] = []
+    repeat_count: int = 1  # How many times this error occurred
+    first_occurrence: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    last_occurrence: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 # ==================== HELPER FUNCTIONS ====================
 
