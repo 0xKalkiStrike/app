@@ -221,7 +221,14 @@ async def check_website_load_time(url: str) -> Dict[str, Any]:
                 "threshold": "1500ms warning, 3000ms critical"
             }
     except Exception as e:
-        return {"status": "failure", "load_time": None, "error": str(e)}
+        import traceback
+        return {
+            "status": "failure", 
+            "load_time": None, 
+            "error": str(e),
+            "error_type": type(e).__name__,
+            "error_details": traceback.format_exc()
+        }
 
 async def check_website_seo(url: str) -> Dict[str, Any]:
     try:
