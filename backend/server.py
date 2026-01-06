@@ -774,8 +774,11 @@ async def run_monitoring_checks():
                 
                 # Calculate uptime percentage based on recent checks
                 recent_checks = await db.checks.find(
-                    {"website_id": website['website_id'], "check_type": {"$in": ["ping", "uptime"]}},
-                    {"_id": 0}
+                    {
+                        "website_id": website['website_id'],
+                        "check_type": {"$in": ["ping", "uptime"]}
+                    },
+                    {"_id": 0, "status": 1}  # Only fetch status field
                 ).sort("timestamp", -1).limit(100).to_list(100)
                 
                 if recent_checks:
